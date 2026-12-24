@@ -845,6 +845,7 @@ export default function App() {
         <TicketModal
           ticket={selected}
           manager={manager}
+          hq={hq}
           canDelete={hq || operator}
           userId={session.user.id}
           metadata={metadata}
@@ -1674,7 +1675,7 @@ function TicketForm({ metadata, user, headers, done, cancel }) {
     </div>
   );
 }
-function TicketModal({ ticket, manager, canDelete, userId, metadata, headers, close, changed }) {
+function TicketModal({ ticket, manager, hq, canDelete, userId, metadata, headers, close, changed }) {
   const [current, setCurrent] = useState(ticket),
     [status, setStatus] = useState(ticket.status),
     [assignment, setAssignment] = useState(ticket.assigneeId || ""),
@@ -1685,6 +1686,7 @@ function TicketModal({ ticket, manager, canDelete, userId, metadata, headers, cl
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const dialog = useRef(null);
+  const syncedVersion = useRef(ticket.updatedAt);
   const [deleting, setDeleting] = useState(false);
   const [deleteConfirmation, setDeleteConfirmation] = useState("");
   const technicians = metadata?.assignees?.filter((user) => user.role === "STAFF") || [];
@@ -1698,6 +1700,10 @@ function TicketModal({ ticket, manager, canDelete, userId, metadata, headers, cl
     // Synchronise the open detail view with freshly polled server data.
     // eslint-disable-next-line react/set-state-in-effect
     setCurrent(ticket);
+    // Polling returns the same ticket every 15 seconds. Only reset the form when
+    // the ticket really changed, so unsaved selections are not wiped mid-edit.
+    if (syncedVersion.current === ticket.updatedAt) return;
+    syncedVersion.current = ticket.updatedAt;
     setStatus(ticket.status);
     setAssignment(ticket.assigneeId || "");
     setBranch(ticket.branchId);
@@ -1721,6 +1727,7 @@ function TicketModal({ ticket, manager, canDelete, userId, metadata, headers, cl
         };
         const { data } = await api.patch(`/api/tickets/${current.id}`, changes[type], { headers });
         setCurrent(data);
+        syncedVersion.current = data.updatedAt;
         setStatus(data.status);
         setAssignment(data.assigneeId || "");
         setBranch(data.branchId);
@@ -1800,7 +1807,6 @@ function TicketModal({ ticket, manager, canDelete, userId, metadata, headers, cl
           </span>
         )}
       </div>
-      <p className="ticket-description">{current.description}</p>
       <div className="ticket-facts">
         <div>
           Site<b>{current.branch?.name}</b>
@@ -1939,9 +1945,15 @@ function TicketModal({ ticket, manager, canDelete, userId, metadata, headers, cl
             <button className="primary" disabled={busy || !Object.keys(assignmentChanges).length}>
               Save assignment
             </button>
-            <button type="button" className="secondary" disabled={busy || current.assignee?.role === "HQ_ADMIN"} onClick={() => save("escalate")}>
-              Assign to HQ
-            </button>
+            {hq && current.assignee?.role === "HQ_ADMIN" ? (
+              <button type="button" className="secondary" disabled={busy || ["RESOLVED", "CLOSED"].includes(current.status)} onClick={() => save("escalate-manager")}>
+                Assign back to site manager
+              </button>
+            ) : (
+              <button type="button" className="secondary" disabled={busy || current.assignee?.role === "HQ_ADMIN"} onClick={() => save("escalate")}>
+                Assign to HQ
+              </button>
+            )}
           </div>
         </form>
       )}
@@ -1977,23 +1989,27 @@ function TicketModal({ ticket, manager, canDelete, userId, metadata, headers, cl
       )}
       <h3>Activity & updates</h3>
       <div className="comments">
-        {current.comments.length ? (
-          current.comments.map((c) => (
-            <article key={c.id}>
-              <div>
-                <b>{c.author?.name || "Deleted user"}</b>
-                <small>
-                  {dateText(c.createdAt)}
-                  {c.internal && " · Internal note"}
-                </small>
-              </div>
-              <p>{c.message}</p>
-              <AttachmentList attachments={c.attachments} />
-            </article>
-          ))
-        ) : (
-          <p className="muted">No updates yet. Start the conversation.</p>
-        )}
+        {/* What the requester wrote on the creation page opens the conversation. */}
+        <article>
+          <div>
+            <b>{current.requester?.name || "Deleted user"}</b>
+            <small>{dateText(current.createdAt)}</small>
+          </div>
+          <p>{current.description}</p>
+        </article>
+        {current.comments.map((c) => (
+          <article key={c.id}>
+            <div>
+              <b>{c.author?.name || "Deleted user"}</b>
+              <small>
+                {dateText(c.createdAt)}
+                {c.internal && " · Internal note"}
+              </small>
+            </div>
+            <p>{c.message}</p>
+            <AttachmentList attachments={c.attachments} />
+          </article>
+        ))}
       </div>
       <form
         onSubmit={(e) => {

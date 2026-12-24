@@ -21,6 +21,7 @@ jest.mock("../src/utils/prisma", () => ({
     update: jest.fn(),
   },
   ticketComment: { create: jest.fn() },
+  attachment: { findMany: jest.fn() },
   deletionAudit: { create: jest.fn(), createMany: jest.fn(), findMany: jest.fn() },
   $transaction: jest.fn(),
 }));
@@ -76,6 +77,7 @@ beforeEach(() => {
   prisma.ticket.findMany.mockResolvedValue([ticket]);
   prisma.branch.findMany.mockResolvedValue([]);
   prisma.user.findMany.mockResolvedValue([]);
+  prisma.attachment.findMany.mockResolvedValue([]);
   prisma.ticket.updateMany.mockResolvedValue({ count: 1 });
   prisma.$transaction.mockImplementation((fn) => fn(prisma));
 });
@@ -241,11 +243,14 @@ test.each([["HQ", "HQ_ADMIN"], ["SITE_MANAGER", "BRANCH_MANAGER"]])(
     expect((await create()).status).toBe(201);
     const { where } = prisma.user.findFirst.mock.lastCall[0];
     expect(where).toMatchObject({ role, accessEnabled: true });
-    if (role === "BRANCH_MANAGER") expect(where.OR).toContainEqual({ regionAccess: { has: "CENTRAL" } });
+    if (role === "BRANCH_MANAGER") expect(where.OR).toEqual([{ siteIds: { has: "pahang" } }, { branchId: "pahang" }]);
     expect(prisma.ticket.create.mock.lastCall[0].data).toMatchObject({
       category: "CACS", assigneeId: "recipient", escalatedAt: expect.any(Date),
     });
     expect((await create()).status).toBe(400);
+    // With no manager at the site itself, a regional manager is looked for next.
+    if (role === "BRANCH_MANAGER")
+      expect(prisma.user.findFirst.mock.lastCall[0].where.OR).toContainEqual({ regionAccess: { has: "CENTRAL" } });
     expect(prisma.ticket.create).toHaveBeenCalledTimes(1);
   },
 );
@@ -523,6 +528,16 @@ test("HQ reassignment clears escalation and accepts technicians at another site"
   expect(result.status).toBe(200);
   expect(prisma.ticket.updateMany.mock.lastCall[0].data).toEqual({ assigneeId: "alice", escalatedAt: null });
   expect(prisma.user.findFirst.mock.lastCall[0].where).toMatchObject({ accessEnabled: true, OR: [{ role: "HQ_ADMIN" }, { role: "STAFF" }] });
+});
+test("HQ hands a ticket back to the site manager and ends the escalation; a technician escalation starts one", async () => {
+  prisma.ticket.findFirst.mockResolvedValue({ ...ticket, assigneeId: "hq", escalatedAt: new Date() });
+  prisma.user.findFirst.mockResolvedValue({ id: "manager" });
+  const back = await request(app).patch("/tickets/t1").set("x-role", "HQ_ADMIN").send({ escalateToManager: true });
+  expect(back.status).toBe(200);
+  expect(prisma.ticket.updateMany.mock.lastCall[0].data).toEqual({ assigneeId: "manager", escalatedAt: null });
+  prisma.ticket.findFirst.mockResolvedValue({ ...ticket, assigneeId: "alice" });
+  expect((await request(app).patch("/tickets/t1").send({ escalateToManager: true })).status).toBe(200);
+  expect(prisma.ticket.updateMany.mock.lastCall[0].data).toEqual({ assigneeId: "manager", escalatedAt: expect.any(Date) });
 });
 test("technician cannot change a ticket assigned to HQ, but can after reassignment", async () => {
   prisma.ticket.findFirst.mockResolvedValue({ ...ticket, assigneeId: "hq" });

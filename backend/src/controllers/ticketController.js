@@ -35,25 +35,42 @@ const sanitize = (ticket, user) => ({
 });
 async function escalationAssignee(destination, branch) {
   const hq = destination === "HQ";
-  const user = await prisma.user.findFirst({
-    where: {
-      role: hq ? "HQ_ADMIN" : "BRANCH_MANAGER",
-      accessEnabled: true,
-      ...(!hq && { OR: [
-        { siteIds: { has: branch.id } },
-        { branchId: branch.id },
-        ...(branch.zone ? [
-          { regionAccess: { has: branch.zone } },
-          { branch: { zone: branch.zone } },
-          { branchId: null, zone: branch.zone },
-        ] : []),
-      ] }),
-    },
+  const find = (where) => prisma.user.findFirst({
+    where: { role: hq ? "HQ_ADMIN" : "BRANCH_MANAGER", accessEnabled: true, ...where },
     select: { id: true },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
+  const user = hq
+    ? await find({})
+    // The site's own manager comes first; a regional manager is the fallback.
+    : (await find({ OR: [{ siteIds: { has: branch.id } }, { branchId: branch.id }] })) ||
+      (branch.zone && await find({ OR: [
+        { regionAccess: { has: branch.zone } },
+        { branch: { zone: branch.zone } },
+        { branchId: null, zone: branch.zone },
+      ] }));
   if (!user) fail(hq ? "No active HQ account is available" : "No active site manager is available for this site");
   return user.id;
+}
+// Files are stored only after validation, and removed again if saving fails, so
+// a rejected request never leaves unreferenced files in storage.
+async function withStoredFiles(req, res, save) {
+  if (!req.files?.length) return save([]);
+  await new Promise((resolve, reject) =>
+    persistTicketFiles(req, res, (error) => error ? reject(error) : resolve()),
+  );
+  try {
+    return await save(req.files.map((f) => ({
+      filename: f.filename,
+      originalName: f.originalname,
+      mimeType: f.mimetype,
+      size: f.size,
+      uploaderId: req.user.id,
+    })));
+  } catch (error) {
+    await removeFiles(req.files.map((f) => f.filename));
+    throw error;
+  }
 }
 const handle = (fn) => async (req, res, next) => {
   try {
@@ -201,29 +218,11 @@ exports.create = handle(async (req, res) => {
     responseDueAt: new Date(now + respond * 3600000),
     resolutionDueAt: new Date(now + resolve * 3600000),
   };
-  if (req.files?.length) {
-    await new Promise((resolve, reject) =>
-      persistTicketFiles(req, res, (error) => error ? reject(error) : resolve()),
-    );
-  }
-  const ticket = await prisma.ticket.create({
-    data: ticketData,
+  // The ticket and its attachments are written together or not at all.
+  const ticket = await withStoredFiles(req, res, (files) => prisma.ticket.create({
+    data: { ...ticketData, ...(files.length && { attachments: { create: files } }) },
     include,
-  });
-  if (req.files?.length) {
-    await prisma.attachment.createMany({
-      data: req.files.map((f) => ({
-        filename: f.filename,
-        originalName: f.originalname,
-        mimeType: f.mimetype,
-        size: f.size,
-        ticketId: ticket.id,
-        uploaderId: req.user.id,
-      })),
-    });
-    const full = await prisma.ticket.findUnique({ where: { id: ticket.id }, include });
-    return res.status(201).json(sanitize(full, req.user));
-  }
+  }));
   res.status(201).json(sanitize(ticket, req.user));
 });
 exports.update = handle(async (req, res) => {
@@ -336,7 +335,8 @@ exports.update = handle(async (req, res) => {
     if (!((escalateToHq === true && escalateToManager === undefined) ||
       (escalateToManager === true && escalateToHq === undefined))) fail("Invalid escalation");
     data.assigneeId = await escalationAssignee(escalateToHq ? "HQ" : "SITE_MANAGER", targetBranch);
-    data.escalatedAt = now;
+    // HQ handing a ticket back down ends the escalation.
+    data.escalatedAt = escalateToManager && user.role === "HQ_ADMIN" ? null : now;
   }
   if (!Object.keys(data).length) fail("No workflow changes provided");
   // Optimistic lock prevents simultaneous resumes from crediting a pause twice.
@@ -364,32 +364,16 @@ exports.comment = handle(async (req, res) => {
   if (!message || message.length > 5000)
     fail("Comment must contain 1–5,000 characters");
   const internal = (req.body.internal === true || req.body.internal === "true") && req.user.role !== "STAFF";
-  const comment = await prisma.ticketComment.create({
+  const comment = await withStoredFiles(req, res, (files) => prisma.ticketComment.create({
     data: {
       ticketId: ticket.id,
       authorId: req.user.id,
       message,
       internal,
+      ...(files.length && { attachments: { create: files } }),
     },
     include: { author: { select: { name: true, role: true } }, attachments: true },
-  });
-  if (req.files?.length) {
-    await prisma.attachment.createMany({
-      data: req.files.map((f) => ({
-        filename: f.filename,
-        originalName: f.originalname,
-        mimeType: f.mimetype,
-        size: f.size,
-        commentId: comment.id,
-        uploaderId: req.user.id,
-      })),
-    });
-    const full = await prisma.ticketComment.findUnique({
-      where: { id: comment.id },
-      include: { author: { select: { name: true, role: true } }, attachments: true },
-    });
-    return res.status(201).json(full);
-  }
+  }));
   res.status(201).json(comment);
 });
 

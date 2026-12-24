@@ -56,6 +56,36 @@ jobs:
         run: npm test
         working-directory: backend
 
+      - name: Full ticket workflow against a real database
+        run: npm run test:workflow
+        working-directory: backend
+
+      - name: Frontend lint
+        run: npm run lint
+        working-directory: frontend
+
       - name: Frontend build
         run: npm run build
         working-directory: frontend
+
+      - name: Browser test install
+        run: npm ci && npx playwright install --with-deps chromium
+        working-directory: e2e
+
+      - name: Browser tests (technician, manager, HQ, operator)
+        run: npm test
+        working-directory: e2e
+        env:
+          NODE_ENV: production
+          PORT: 8080
+
+      - name: Upload browser test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-test-report
+          path: |
+            e2e/playwright-report
+            e2e/test-results
+          if-no-files-found: ignore
+          retention-days: 14

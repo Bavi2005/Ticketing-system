@@ -8,6 +8,7 @@
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
     "seed": "node seed.js",
+    "test:workflow": "jest tests/workflow.integration.test.js --forceExit",
     "test:unit": "jest tests/unit.test.js",
     "test:integration": "jest tests/api.integration.test.js"
   },

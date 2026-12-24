@@ -47,11 +47,13 @@ The seed maintains the 26-site catalogue from `backend/src/utils/sites.js`. Exis
 ## Verification
 
 - `npm test --prefix backend`: API regression checks for authorization, scope overrides, fixed staff submission scope, zone/role/operator restrictions, CSV validation and atomic imports, password hashing, internal notes, Malaysia date boundaries, paused SLA calculation and workflow transitions.
+- `npm run test:workflow --prefix backend`: the full ticket life cycle against a real Postgres database (its name must contain `test`; data is cleared).
+- `npm test --prefix e2e`: browser tests for technician, manager, HQ and operator (same database rule).
 - `npm run build --prefix frontend`: production build.
 - `npm run lint --prefix frontend`: lint checks (legacy inactive receipt components retain existing warnings).
 
 Staff have a personal ticket tracker with progress steps, ticket history and recent updates, refreshed every 15 seconds. Manager/HQ reporting refreshes every 15 seconds and on changes; manual refresh is available. The graph groups ticket creation dates by their current resolved/unresolved state, rather than presenting a historical backlog snapshot.
 
-Current assignments appear in an all-dates inbox. Reassignment removes the ticket from the previous owner’s inbox and clears HQ escalation when assigned to a technician. Only the current technician assignee (or the requester when unassigned) may update technician workflow. HQ and site managers can filter by status and priority. Operator Profile and Access control include confirmed ticket reset and user deletion actions; deleting a user retains ticket/comment history.
+Current assignments appear in an all-dates inbox. HQ can assign a ticket it holds back to the site manager, which ends the escalation; the site's own manager is chosen before a regional one. Reassignment removes the ticket from the previous owner’s inbox and clears HQ escalation when assigned to a technician. Only the current technician assignee (or the requester when unassigned) may update technician workflow. HQ and site managers can filter by status and priority. Operator Profile and Access control include confirmed ticket reset and user deletion actions; deleting a user retains ticket/comment history.
 
 Operators can use **Delete users** in Profile or Access control to search and select any number of accounts, select all matching users, and delete the selection in one confirmed action. Type `DELETE USERS` to confirm. Operator accounts are protected; missing or changed accounts abort the entire batch. Ticket and comment history is retained, and assigned tickets become unassigned.

@@ -214,6 +214,7 @@ process.env.DATABASE_URL ||= "postgresql://test:test@localhost:5432/test";
 process.env.JWT_SECRET ||= "staff-route-test-secret-32";
 const jwt = require("jsonwebtoken");
 const routedApp = express();
+routedApp.set("trust proxy", 1);
 routedApp.use(express.json());
 routedApp.use("/staff", require("../src/routes/staffRoutes"));
 routedApp.use(require("../src/middleware/errorHandler"));
@@ -321,11 +322,14 @@ test("site-manager assignment list includes unassigned technicians and technicia
   expect(prisma.user.findMany.mock.lastCall[0].select.passwordHash).toBeUndefined();
 });
 
-test("HQ and operator can delete staff accounts, but never protected accounts", async () => {
-  for (const role of ["STAFF", "BRANCH_MANAGER"]) {
-    expect((await request(app).delete("/staff/tech1").set("x-role", role)
-      .send({ confirmation: "DELETE USER" })).status).toBe(403);
-  }
+test("managers, HQ and operator can delete accounts below them, but never protected accounts", async () => {
+  expect((await request(app).delete("/staff/tech1").set("x-role", "STAFF")
+    .send({ confirmation: "DELETE USER" })).status).toBe(403);
+  prisma.user.findFirst.mockResolvedValue({ id: "manager2", role: "BRANCH_MANAGER" });
+  expect((await request(app).delete("/staff/manager2").set("x-role", "BRANCH_MANAGER")
+    .send({ confirmation: "DELETE USER" })).status).toBe(403);
+  // The lookup itself is limited to technicians within the manager's sites.
+  expect(prisma.user.findFirst.mock.lastCall[0].where).toMatchObject({ id: "manager2", role: "STAFF" });
   expect((await request(app).delete("/staff/actor").send({ confirmation: "DELETE USER" })).status).toBe(403);
   expect((await request(app).delete("/staff/tech1").send({})).status).toBe(400);
   prisma.user.findFirst.mockResolvedValue({ id: "other-operator", role: "OPERATOR" });
@@ -367,12 +371,14 @@ test("assignment rejects missing or unknown destination and detects a concurrent
   expect((await request(app).post("/assign").set("x-role", "BRANCH_MANAGER").send({ technicianId: "tech2", branchId: "br2" })).status).toBe(409);
 });
 test("deletion routes reject forged operator claims on technician and manager sessions", async () => {
-  for (const role of ["STAFF", "BRANCH_MANAGER"]) {
-    prisma.user.findUnique.mockResolvedValue({ id: "actor", role });
+  // A manager stays limited to technicians in scope, so an HQ account is not found.
+  for (const [role, status] of [["STAFF", 403], ["BRANCH_MANAGER", 404]]) {
+    prisma.user.findUnique.mockResolvedValue({ id: `forged-${role}`, role });
     const fake = jwt.sign({ userId: "actor", role: "OPERATOR" }, process.env.JWT_SECRET);
-    expect((await request(routedApp).delete("/staff/tech1").set("Authorization", `Bearer ${fake}`)
-      .send({ confirmation: "DELETE USER" })).status).toBe(403);
+    expect((await request(routedApp).delete("/staff/hq1").set("Authorization", `Bearer ${fake}`)
+      .send({ confirmation: "DELETE USER" })).status).toBe(status);
   }
+  expect(prisma.user.findFirst.mock.lastCall[0].where).toMatchObject({ id: "hq1", role: "STAFF" });
   expect(prisma.user.deleteMany).not.toHaveBeenCalled();
 });
 
@@ -413,13 +419,16 @@ test("a concurrent account change throws inside the transaction to roll back the
 });
 test("bulk deletion rejects missing login and forged operator claims for technicians/managers", async () => {
   expect((await request(routedApp).delete("/staff").send(bulkDelete)).status).toBe(401);
-  for (const role of ["STAFF", "BRANCH_MANAGER"]) {
-    prisma.user.findUnique.mockResolvedValue({ id: "actor", role });
+  // The manager's scope excludes manager1, so the whole batch is refused.
+  prisma.user.findMany.mockResolvedValue([{ id: "tech1", role: "STAFF" }]);
+  for (const [role, status] of [["STAFF", 403], ["BRANCH_MANAGER", 409]]) {
+    prisma.user.findUnique.mockResolvedValue({ id: `forged-bulk-${role}`, role });
     const fake = jwt.sign({ userId: "actor", role: "OPERATOR" }, process.env.JWT_SECRET);
-    expect((await request(routedApp).delete("/staff").set("Authorization", `Bearer ${fake}`)
-      .send(bulkDelete)).status).toBe(403);
+    expect((await request(routedApp).delete("/staff").set("X-Forwarded-For", "192.0.2.30").set("Authorization", `Bearer ${fake}`)
+      .send(bulkDelete)).status).toBe(status);
   }
-  expect(prisma.$transaction).not.toHaveBeenCalled();
+  expect(prisma.user.findMany.mock.lastCall[0].where).toMatchObject({ role: "STAFF" });
+  expect(prisma.user.deleteMany).not.toHaveBeenCalled();
 });
 
 test("operator can delete a single selected user through the bulk route", async () => {
